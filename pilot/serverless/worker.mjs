@@ -18,11 +18,15 @@ export default {async fetch(req,env){
     method:'POST',headers,body:JSON.stringify({...metadata,body}),redirect:'manual'})
   const out=new Headers({'cache-control':'no-store','referrer-policy':'no-referrer',
     'x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"})
-  for(const name of ['set-cookie','location','www-authenticate','content-type']){
+  for(const name of ['location','www-authenticate','content-type']){
     const v=r.headers.get(name)
     if(v)out.set(name,v)
   }
-  if(u.pathname==='/authorize'&&req.method==='GET'&&r.ok&&r.headers.get('x-pilot-form')==='1')
+  if(u.pathname==='/authorize'&&req.method==='GET'&&r.ok&&r.headers.get('x-pilot-form')==='1'){
     out.set('content-type','text/html; charset=utf-8')
+    const cookie=(r.headers.get('set-cookie')||'').match(/(?:^|,\s*)(__Host-pilot=[A-Za-z0-9_-]{43})(?=;)/)
+    if(!cookie)return new Response(null,{status:502})
+    out.set('set-cookie',cookie[1]+'; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=300')
+  }
   return new Response(r.body,{status:r.status,headers:out})
 }}

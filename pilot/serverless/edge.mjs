@@ -1,10 +1,14 @@
+import {createHash,timingSafeEqual} from 'node:crypto'
+import {Buffer} from 'node:buffer'
 import {handler} from '../oauth.mjs'
 import {postgres} from './store.mjs'
 export function edge(env,store,call){
-  if(!/^[a-f0-9]{64}$/.test(env.RELAY_KEY))throw Error('Missing relay key')
+  const expected=env.RELAY_KEY_HASH || (/^[a-f0-9]{64}$/.test(env.RELAY_KEY||'') ? createHash('sha256').update(env.RELAY_KEY).digest('hex') : '')
+  if(!/^[a-f0-9]{64}$/.test(expected))throw Error('Missing relay key hash')
   return async request=>{
     const h=request.headers
-    if(h.get('x-pilot-key')!==env.RELAY_KEY)return new Response(null,{status:403})
+    const supplied=h.get('x-pilot-key')||''
+    if(!/^[a-f0-9]{64}$/.test(supplied)||!timingSafeEqual(createHash('sha256').update(supplied).digest(),Buffer.from(expected,'hex')))return new Response(null,{status:403})
     const {method,url,headers,body}=await request.json()
     const req={method,url,headers,setEncoding(){},async *[Symbol.asyncIterator](){yield body}}
     let status,output
