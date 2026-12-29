@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "proxy-context",
+  "version": "1.0.0",
+  "description": "Use authorized personal context and propose durable updates for owner review.",
+  "author": {"name": "Jacob Haslam"},
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Proxy Context",
+        "shortDescription": "Personal context for agents",
+        "longDescription": "Retrieve relevant authorized personal context and propose explicit updates for owner review.",
+        "developerName": "Jacob Haslam",
+        "category": "Productivity",
+        "capabilities": ["Interactive"],
+        "defaultPrompt": "Use my authorized context to help plan my current project."
+      }
+    }
+  }
+}

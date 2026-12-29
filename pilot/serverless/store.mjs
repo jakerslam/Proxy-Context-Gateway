@@ -2,11 +2,12 @@ import {createCipheriv,createDecipheriv,createHash,randomBytes} from 'node:crypt
 import {Buffer} from 'node:buffer'
 
 const digest=value=>createHash('sha256').update(value).digest('hex')
-export function postgres(url,service,keyHex,origin,request=fetch){
+export function postgres(url,service,keyHex,origin,request=fetch,table='gw_pilot_sessions'){
   if(!/^[0-9a-f]{64}$/.test(keyHex)||!service||!origin)throw Error('Missing configuration')
+  if(!['gw_pilot_sessions','gw_context_sessions'].includes(table))throw Error('Invalid session table')
   const key=Buffer.from(keyHex,'hex')
   async function run(method,query,body){
-    const r=await request(url+'/rest/v1/gw_pilot_sessions'+query,{
+    const r=await request(url+'/rest/v1/'+table+query,{
       method,headers:{apikey:service,authorization:'Bearer '+service,'content-type':'application/json',
         prefer:method==='POST'?'return=minimal':'return=representation'},
       body:body&&JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(5000)})

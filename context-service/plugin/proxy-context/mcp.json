@@ -1,0 +1,18 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "proxy-context": {
+      "type": "streamable-http",
+      "url": "https://proxy-context-service.proxy-knowledge-jay.workers.dev/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "client": {"mode": "dcr"},
+            "defaultScopes": ["context.read", "context.propose"]
+          }
+        }
+      }
+    }
+  }
+}
