@@ -1,0 +1,11 @@
+# Start providers independently and set these environment variables to scoped
+# credentials. Register each provider in the control center after startup.
+[providers.lifeatlas]
+type = "lifeatlas"
+url = "http://127.0.0.1:8765"
+token_env = "LIFEATLAS_GATEWAY_TOKEN"
+
+[providers.psychmap]
+type = "psychmap"
+url = "http://127.0.0.1:3100"
+token_env = "PSYCHMAP_GATEWAY_TOKEN"
