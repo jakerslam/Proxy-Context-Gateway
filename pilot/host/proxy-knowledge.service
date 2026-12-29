@@ -1,0 +1,28 @@
+[Unit]
+Description=Proxy Knowledge synthetic OAuth pilot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/proxy-knowledge
+EnvironmentFile=/etc/proxy-knowledge.env
+ExecStart=/usr/bin/node /opt/proxy-knowledge/oauth.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
