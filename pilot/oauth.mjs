@@ -4,6 +4,9 @@ import {isDeepStrictEqual} from 'node:util'
 
 const gateway='https://umwjauzyrqtxczjiuack.supabase.co/functions/v1/knowledge-mcp'
 const redirect='https://chatgpt.com/connector_platform_oauth_redirect'
+// Only literal IPv4 loopback callbacks with a local listener port are accepted.
+const loopback=uri=>typeof uri==='string' && /^http:\/\/127\.0\.0\.1:([0-9]{1,5})\/callback(?:\/[A-Za-z0-9_-]+)?$/.test(uri) &&
+  Number(uri.match(/:(\d+)\//)[1])>0 && Number(uri.match(/:(\d+)\//)[1])<=65535
 const random=()=>randomBytes(32).toString('base64url')
 const digest=s=>createHash('sha256').update(s).digest('base64url')
 export const fixture={provider:'lifeatlas',field:'technology.device.model',entity:'test-laptop',
@@ -43,7 +46,7 @@ export function handler(origin,call=upstream,store){
     if(sessions.size>=2000) throw Error()
     const key=random()
     sessions.set(digest(key),{...data,type,exp:Date.now()+seconds*1000})
-    setTimeout(()=>sessions.delete(digest(key)),seconds*1000).unref()
+    if(seconds*1000<=2147483647)setTimeout(()=>sessions.delete(digest(key)),seconds*1000).unref()
     return key
   }
   function memoryLookup(key,type,consume=false){
@@ -80,7 +83,10 @@ export function handler(origin,call=upstream,store){
           code_challenge_methods_supported:['S256'],scopes_supported:scope.split(' ')})
         if(p==='/authorize'){
           const q=Object.fromEntries(u.searchParams)
-          if(q.client_id!=='chatgpt-pilot'||q.redirect_uri!==redirect||q.resource!==resource||
+          const registered=q.client_id?.startsWith('codex-') ? await lookup(q.client_id.slice(6),'client') : null
+          const callbackOK=q.client_id==='chatgpt-pilot' ? q.redirect_uri===redirect :
+            registered && loopback(q.redirect_uri) && registered.redirect_uri===q.redirect_uri
+          if(!callbackOK||q.resource!==resource||
             q.response_type!=='code'||!q.state||q.code_challenge_method!=='S256'||
             !/^[\w-]{43}$/.test(q.code_challenge||'')||q.scope?.split(' ').sort().join(' ')!==scope.split(' ').sort().join(' ')) return bad()
           const nonce=await issue('form',{q},300)
@@ -99,8 +105,11 @@ export function handler(origin,call=upstream,store){
       for await(const chunk of req){raw+=chunk;if(raw.length>32768)return bad()}
       if(p==='/register'){
         const d=JSON.parse(raw)
-        if(!isDeepStrictEqual(d.redirect_uris,[redirect])||d.token_endpoint_auth_method!=='none')return bad()
-        return send({client_id:'chatgpt-pilot',redirect_uris:[redirect],token_endpoint_auth_method:'none',
+        if(d.token_endpoint_auth_method!=='none'||!Array.isArray(d.redirect_uris)||d.redirect_uris.length!==1)return bad()
+        const uri=d.redirect_uris[0]
+        if(uri!==redirect&&!loopback(uri))return bad()
+        const client_id=uri===redirect?'chatgpt-pilot':'codex-'+await issue('client',{redirect_uri:uri},2592000)
+        return send({client_id,redirect_uris:[uri],token_endpoint_auth_method:'none',
           grant_types:['authorization_code'],response_types:['code']},201)
       }
       if(p==='/mcp'){
@@ -138,11 +147,11 @@ export function handler(origin,call=upstream,store){
         if(f.decision==='allow'&&await valid(f.grant))
           params.set('code',await issue('code',{q,grant:f.grant},60))
         else params.set('error','access_denied')
-        return send('',303,{location:redirect+'?'+params})
+        return send('',303,{location:q.redirect_uri+'?'+params})
       }
       if(p==='/token'){
         const c=await lookup(f.code,'code',true)
-        if(!c||f.client_id!==c.q.client_id||f.redirect_uri!==redirect||f.resource!==resource||
+        if(!c||f.client_id!==c.q.client_id||f.redirect_uri!==c.q.redirect_uri||f.resource!==resource||
           f.grant_type!=='authorization_code'||!/^[-\w.~]{43,128}$/.test(f.code_verifier||'')||
           digest(f.code_verifier)!==c.q.code_challenge)return send({error:'invalid_grant'},400)
         return send({access_token:await issue('access',{grant:c.grant,resource,scope},900),scope,token_type:'Bearer',expires_in:900})

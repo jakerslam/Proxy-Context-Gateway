@@ -2,7 +2,7 @@
 begin;
 create table public.gw_pilot_sessions (
   id text primary key check (id ~ '^[0-9a-f]{64}$'),
-  kind text not null check (kind in ('form','code','access')),
+  kind text not null check (kind in ('form','code','access','client')),
   payload text not null check (length(payload) <= 65536),
   expires_at timestamptz not null
 );

@@ -43,6 +43,22 @@ test('two scoped grants through OAuth and the actual Edge handler with simulated
     code_challenge_method:'S256',code_challenge:hash(verifier,'base64url')}
   const authorize=q=>fetch(base+'/authorize?'+new URLSearchParams(q))
   assert.equal((await authorize({...params,redirect_uri:'https://other.invalid'})).status,400)
+  const register=redirect_uri=>fetch(base+'/register',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({redirect_uris:[redirect_uri],token_endpoint_auth_method:'none'})})
+  for(const uri of ['http://127.0.0.1.evil.test:1234/callback','http://localhost:1234/callback',
+    'http://127.0.0.1:1234/other','https://evil.test/callback'])assert.equal((await register(uri)).status,400)
+  const loop='http://127.0.0.1:43127/callback/abc_123'
+  const client=await (await register(loop)).json()
+  const local={...params,client_id:client.client_id,redirect_uri:loop}
+  assert.equal((await authorize({...local,redirect_uri:loop+'x'})).status,400)
+  const localPage=await authorize(local),localCookie=localPage.headers.get('set-cookie').split(';')[0]
+  const localConsent=await post('/consent',{nonce:localCookie.split('=')[1],grant:grants[0],decision:'allow'},
+    {cookie:localCookie,origin})
+  const localRedirect=new URL(localConsent.headers.get('location'))
+  assert.equal(localRedirect.origin,'http://127.0.0.1:43127')
+  const localToken=await post('/token',{...local,code:localRedirect.searchParams.get('code'),
+    grant_type:'authorization_code',code_verifier:verifier})
+  assert.ok((await localToken.json()).access_token)
   async function login(grant,code_verifier=verifier){
     const page=await authorize(params)
     const cookie=page.headers.get('set-cookie').split(';')[0]

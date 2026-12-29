@@ -17,3 +17,13 @@ The second test simulates fetch and PostgREST, including atomic deletes. It cann
 3. Stage worker.mjs as a module Worker with PUBLIC_ORIGIN and secret RELAY_KEY only. Disable tracing of bodies, headers and query strings. Require ingress rate limits, including on authorization and registration. Both upstream URLs are pinned to the existing test project. Verify response Location, Set-Cookie, WWW-Authenticate and consent content type survive the actual relay. Ensure no caching. Test rejection without relay secret.
 4. Follow the live checks in the pilot README with the Worker origin plus /mcp. Verify the exact client registration method, scopes and callback before updating the plugin. Review the manual grant flow before any use beyond synthetic testing.
 5. To retire, revert plugin routing, disable the Worker and Edge Function, revoke the two test grants, unschedule gw-pilot-expiry and remove only the pilot session table after confirming no active use.
+
+## Codex loopback OAuth
+
+The deployed pilot also accepts dynamically registered public clients with
+literal `http://127.0.0.1:<port>/callback` URLs (optionally followed by a
+callback ID). Registration binds each client to its exact callback for 30
+days. Apply `002_codex_clients.sql` to existing installations before deploying
+the updated function. The ChatGPT callback remains supported. Authorization
+still requires PKCE, the dedicated synthetic test grant, and the original
+scopes. Re-register when a client registration expires.
