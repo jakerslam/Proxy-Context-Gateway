@@ -1,0 +1,73 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
+import {pilot,fixture,policy} from './oauth.mjs'
+import {readFileSync} from 'node:fs'
+import {stripTypeScriptTypes} from 'node:module'
+
+test('two scoped grants through OAuth and the actual Edge handler with simulated PostgREST',async t=>{
+  const hash=(s,fmt='hex')=>createHash('sha256').update(s).digest(fmt)
+  const grants=['a','b'].map(x=>'pkgw_'+x.repeat(64))
+  const tables={gw_grants:grants.map((g,i)=>({token_hash:hash(g),owner_id:String(i),app:'pilot',
+    policy,revoked:false,expires_at:new Date(Date.now()+3600000).toISOString()})),
+    gw_providers:['0','1'].map(owner_id=>({owner_id,provider:'lifeatlas',domains:['technology']})),
+    gw_records:[],gw_audit:[]}
+  async function db(url,opts){
+    const rows=tables[url.pathname.split('/').pop()]
+    if(opts.method==='POST'){
+      const row={...JSON.parse(opts.body),id:String(rows.length)}
+      rows.push(row)
+      return Response.json([row])
+    }
+    return Response.json(rows.filter(row=>[...url.searchParams].every(([k,v])=>
+      ['select','limit'].includes(k)||v==='eq.'+row[k])))
+  }
+  let handler
+  const src=readFileSync(new URL('../supabase/functions/knowledge-mcp/index.ts',import.meta.url),'utf8')
+  Function('Deno','fetch',stripTypeScriptTypes(src,{mode:'transform'}))(
+    {env:{get:()=> 'https://mock.invalid'},serve:f=>handler=f},db)
+  async function call(g,name,args){
+    const r=await handler(new Request('https://mock.invalid/mcp',{method:'POST',headers:{authorization:'Bearer '+g},
+      body:JSON.stringify({id:1,method:'tools/call',params:{name,arguments:{purpose:'coding',...args}}})}))
+    const {result}=await r.json()
+    return JSON.parse(result.content[0].text)
+  }
+  const origin='https://test.invalid',server=pilot(origin,call)
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close())
+  const base='http://127.0.0.1:'+server.address().port
+  const post=(path,body,headers={})=>fetch(base+path,{method:'POST',redirect:'manual',headers,body:new URLSearchParams(body)})
+  const verifier='z'.repeat(64)
+  const params={client_id:'chatgpt-pilot',redirect_uri:'https://chatgpt.com/connector_platform_oauth_redirect',
+    resource:origin+'/mcp',response_type:'code',scope:'fixture.read fixture.propose',state:'abc',
+    code_challenge_method:'S256',code_challenge:hash(verifier,'base64url')}
+  const authorize=q=>fetch(base+'/authorize?'+new URLSearchParams(q))
+  assert.equal((await authorize({...params,redirect_uri:'https://other.invalid'})).status,400)
+  async function login(grant,code_verifier=verifier){
+    const page=await authorize(params)
+    const cookie=page.headers.get('set-cookie').split(';')[0]
+    const r=await post('/consent',{nonce:cookie.split('=')[1],grant,decision:'allow'},{cookie,origin})
+    const result=new URL(r.headers.get('location')).searchParams
+    assert.equal(result.get('iss'),origin)
+    const body={...params,code:result.get('code'),grant_type:'authorization_code',code_verifier}
+    const token=await (await post('/token',body)).json()
+    assert.equal((await post('/token',body)).status,400)
+    return token.access_token
+  }
+  assert.equal(await login(grants[0],'x'.repeat(64)),undefined)
+  const a=await login(grants[0]),b=await login(grants[1])
+  const rpc=(token,item)=>fetch(base+'/mcp',{method:'POST',headers:{authorization:'Bearer '+token},
+    body:JSON.stringify({id:1,method:'tools/call',params:{name:item?'propose_knowledge':'get_knowledge',
+      arguments:{purpose:'coding',item}}})})
+  const data=async(...args)=>JSON.parse((await (await rpc(...args)).json()).result.content[0].text)
+  assert.equal((await rpc(a,{...fixture,value:'unapproved'})).status,400)
+  assert.equal((await data(a,fixture)).state,'pending')
+  assert.deepEqual(await data(a),[])
+  tables.gw_records[0].state='accepted' // simulate independent owner review
+  assert.equal((await data(a))[0].value,'Example 42')
+  assert.deepEqual(await data(b),[])
+  await post('/revoke',{token:a})
+  assert.equal((await rpc(a)).status,401)
+  tables.gw_grants[1].revoked=true
+  assert.equal((await rpc(b)).status,401)
+})
