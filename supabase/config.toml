@@ -1,0 +1,5 @@
+project_id = "proxy-context-gateway"
+
+[functions.knowledge-mcp]
+# The function verifies Supabase user JWTs or scoped opaque agent credentials itself.
+verify_jwt = false

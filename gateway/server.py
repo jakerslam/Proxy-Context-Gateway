@@ -55,7 +55,7 @@ class Service:
                 except Denied:
                     continue
                 # Request only explicitly granted fields, never an unrestricted remote profile.
-                fields=actor["policy"].get("fields",[]) if not actor["policy"].get("owner") else ([a["field"]] if a.get("field") else [])
+                fields=actor["policy"].get("fields",[]) if not actor["policy"].get("owner") else ([a["field"]] if a.get("field") else self.remotes[p].get("fields",[]))
                 for field in fields:
                     if a.get("field") and a["field"]!=field:
                         continue

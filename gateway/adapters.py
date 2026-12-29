@@ -26,12 +26,12 @@ def read(config, provider, field, purpose, limit, query=""):
         domain=field.removeprefix("psychology.")
         if not field.startswith("psychology.") or "." in domain:
             return []
-        package=post(config,"context/package",{"purpose":purpose,"domains":[domain],"query":query,"max_items":min(limit,50)})
-        # Interpretations remain interpretations, even when confirmed by the provider.
+        rows=post(config,"context/query",{"purpose":purpose,"domains":[domain],"query":query,"max_items":min(limit,50)})
+        # Observations retain their provisional status and psychological attribution.
         return [{"id":r["id"],"provider":provider,"field":field,"entity":r["id"],
-                 "value":r.get("description",""),"source":r["id"],"kind":"inference",
-                 "sensitivity":"restricted","state":r.get("status","provisional")}
-                for r in package.get("confirmedInterpretations",[])+package.get("provisionalInterpretations",[])]
+                 "value":r["statement"],"source":r["sourceId"],"kind":"inference",
+                 "sensitivity":"restricted","state":r["status"],"attribution":r["attribution"]}
+                for r in rows]
     return post(config,"get_knowledge",{"purpose":purpose,"field":field,"limit":limit,"query":query})
 
 def propose(config, provider, item, purpose):

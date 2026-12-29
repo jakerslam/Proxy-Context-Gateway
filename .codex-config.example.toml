@@ -1,0 +1,5 @@
+# Add this server to a trusted Codex project configuration.
+[mcp_servers.knowledge]
+command = "python3"
+args = ["-m", "gateway.bridge"]
+cwd = "."

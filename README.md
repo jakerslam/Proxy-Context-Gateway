@@ -52,3 +52,9 @@ Configure the client to launch Python with arguments `-m gateway.server stdio` f
 Read [architecture](docs/architecture.md) before deployment. This is a local development foundation for synthetic profiles. Production OAuth, encrypted storage, disclosure controls, rate limiting, full provider erasure and live client certification remain open. Do not expose publicly or use real sensitive information.
 
 [Reference catalog](docs/references.md) and [roadmap](docs/roadmap.md) document research and remaining work.
+
+## Live local services and hosting
+
+Run `python3 -m gateway.local` to start isolated synthetic LifeAtlas, PsychMap and gateway services. Run `python3 -m gateway.probe` in another terminal to exercise the live MCP endpoint.
+
+See [local integration](docs/local-live.md) for Codex setup and [Supabase deployment](docs/supabase.md) for the hosted reference function and migration.
