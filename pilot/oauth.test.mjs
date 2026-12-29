@@ -15,12 +15,12 @@ test('two scoped grants through OAuth and the actual Edge handler with simulated
   async function db(url,opts){
     const rows=tables[url.pathname.split('/').pop()]
     if(opts.method==='POST'){
-      const row={...JSON.parse(opts.body),id:String(rows.length)}
+      const row={...JSON.parse(opts.body),id:'00000000-0000-4000-8000-'+String(rows.length).padStart(12,'0')}
       rows.push(row)
       return Response.json([row])
     }
     return Response.json(rows.filter(row=>[...url.searchParams].every(([k,v])=>
-      ['select','limit'].includes(k)||v==='eq.'+row[k])))
+      ['select','limit','order'].includes(k)||(v.startsWith('in.(')?v.slice(4,-1).split(',').includes(row[k]):v==='eq.'+row[k]))))
   }
   let handler
   const src=readFileSync(new URL('../supabase/functions/knowledge-mcp/index.ts',import.meta.url),'utf8')
@@ -93,6 +93,21 @@ test('two scoped grants through OAuth and the actual Edge handler with simulated
   tables.gw_records[0].state='accepted' // simulate independent owner review
   assert.equal((await data(a))[0].value,'Example 42')
   assert.deepEqual(await data(b),[])
+  const tool=async(token,name,args)=>{
+    const r=await fetch(base+'/mcp',{method:'POST',headers:{authorization:'Bearer '+token},
+      body:JSON.stringify({id:1,method:'tools/call',params:{name,arguments:{purpose:'coding',...args}}})})
+    return JSON.parse((await r.json()).result.content[0].text)
+  }
+  const matches=await tool(a,'search_context',{query:'test laptop model'})
+  assert.equal(matches.matches[0].id,tables.gw_records[0].id)
+  assert.equal((await tool(a,'fetch_context',{ids:[matches.matches[0].id]}))[0].value,'Example 42')
+  assert.deepEqual(await tool(b,'fetch_context',{ids:[matches.matches[0].id]}),[])
+  assert.deepEqual((await tool(b,'search_context',{query:'laptop'})).matches,[])
+  const hostedSearch=await call(grants[0],'search_context',{query:'laptop model'})
+  assert.equal(hostedSearch.matches[0].id,tables.gw_records[0].id)
+  assert.equal((await call(grants[0],'fetch_context',{ids:[hostedSearch.matches[0].id]}))[0].value,'Example 42')
+  assert.deepEqual(await call(grants[1],'fetch_context',{ids:[hostedSearch.matches[0].id]}),[])
+  assert.deepEqual((await call(grants[1],'search_context',{query:'laptop'})).matches,[])
   await post('/revoke',{token:a})
   assert.equal((await rpc(a)).status,401)
   tables.gw_grants[1].revoked=true

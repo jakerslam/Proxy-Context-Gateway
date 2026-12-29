@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from gateway.core import Store, Denied
 from gateway.server import Service
@@ -50,5 +52,36 @@ class GatewayTest(unittest.TestCase):
         self.assertIn("get_knowledge",[t["name"] for t in r["result"]["tools"]])
         r=service.rpc(self.agent,{"id":2,"method":"tools/call","params":{"name":"discover_providers","arguments":{"purpose":"coding"}}})
         self.assertIn("lifeatlas",r["result"]["content"][0]["text"])
+    def test_context_search_fetch_and_isolation(self):
+        other=self.s.auth(self.s.grant("bob","owner",{},3600,owner=True)["token"])
+        self.s.register(other,"lifeatlas",["technology"])
+        other_agent=self.s.auth(self.s.grant("bob","agent",self.policy,3600)["token"])
+        service=Service(self.s)
+        proposed=self.s.propose(self.agent,self.item,"coding")
+        self.assertEqual(service.call(self.agent,"search_context",{"purpose":"coding","query":"laptop"})["matches"],[])
+        self.s.review(self.owner,proposed["id"],"accepted")
+        found=service.call(self.agent,"search_context",{"purpose":"coding","query":"laptop model"})
+        self.assertEqual(found["matches"][0]["id"],proposed["id"])
+        args={"purpose":"coding","ids":[proposed["id"]]}
+        self.assertEqual(service.call(self.agent,"fetch_context",args)[0]["value"],"ExampleBook")
+        self.assertEqual(service.call(other_agent,"fetch_context",args),[])
+        self.assertEqual(service.call(other_agent,"search_context",{"purpose":"coding","query":"laptop"})["matches"],[])
+        with self.assertRaises(Denied):
+            service.call(self.agent,"fetch_context",args|{"purpose":"other"})
+        with self.assertRaises(ValueError):
+            service.call(self.agent,"fetch_context",{"purpose":"coding"})
+        self.s.revoke(self.owner,self.credential["id"])
+        with self.assertRaises(Denied):
+            service.call(self.agent,"search_context",{"purpose":"coding","query":"laptop"})
+    def test_legacy_provider_upgrade(self):
+        path=Path(self.tmp.name)/"legacy.sqlite"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TABLE providers(id TEXT PRIMARY KEY, user TEXT, domains TEXT)")
+            db.execute("INSERT INTO providers VALUES('lifeatlas','alice','[\"technology\"]')")
+        upgraded=Store(path)
+        bob=upgraded.auth(upgraded.grant("bob","owner",{},3600,owner=True)["token"])
+        upgraded.register(bob,"lifeatlas",["technology"])
+        with upgraded.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM providers WHERE id='lifeatlas'").fetchone()[0],2)
 if __name__=="__main__":
     unittest.main()

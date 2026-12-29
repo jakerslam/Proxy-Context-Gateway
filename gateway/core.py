@@ -26,12 +26,19 @@ class Store:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS grants(id TEXT PRIMARY KEY, token TEXT UNIQUE,
               user TEXT, app TEXT, policy TEXT, expires REAL, revoked INTEGER DEFAULT 0);
-            CREATE TABLE IF NOT EXISTS providers(id TEXT PRIMARY KEY, user TEXT, domains TEXT);
+            CREATE TABLE IF NOT EXISTS providers(id TEXT, user TEXT, domains TEXT, PRIMARY KEY(user,id));
             CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, user TEXT, provider TEXT,
               fingerprint TEXT, body TEXT, state TEXT, UNIQUE(user,provider,fingerprint));
             CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at REAL, user TEXT,
               actor TEXT, action TEXT, target TEXT, outcome TEXT);
             """)
+            # Upgrade older local stores whose provider IDs were globally unique.
+            columns = db.execute("PRAGMA table_info(providers)").fetchall()
+            if next(c["pk"] for c in columns if c["name"] == "user") == 0:
+                db.execute("ALTER TABLE providers RENAME TO providers_old")
+                db.execute("CREATE TABLE providers(id TEXT, user TEXT, domains TEXT, PRIMARY KEY(user,id))")
+                db.execute("INSERT INTO providers SELECT id,user,domains FROM providers_old")
+                db.execute("DROP TABLE providers_old")
     @contextmanager
     def db(self):
         db = sqlite3.connect(self.path, timeout=15)
@@ -96,7 +103,7 @@ class Store:
             raise ValueError("Invalid provider")
         with self.db() as db:
             self.check(db,actor,"admin")
-            db.execute("INSERT INTO providers VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET domains=excluded.domains WHERE providers.user=excluded.user",
+            db.execute("INSERT INTO providers VALUES(?,?,?) ON CONFLICT(user,id) DO UPDATE SET domains=excluded.domains",
                        (provider,actor["user"],encode(domains)))
             self.audit(db,actor,"register",provider)
     def discover(self, actor, purpose):
@@ -178,6 +185,63 @@ class Store:
                     break
             self.audit(db,actor,"read",str(len(out)))
             return out
+    def context_rows(self, actor, purpose, ids=None, exclude=()):
+        """Return only accepted, authorized local records. Never reveal missing IDs."""
+        if not isinstance(purpose, str) or not purpose:
+            raise ValueError("Purpose required")
+        if ids is not None and (not isinstance(ids, list) or not 1 <= len(ids) <= 10 or
+                                not all(isinstance(i, str) and len(i) <= 64 for i in ids)):
+            raise ValueError("Provide 1–10 record IDs")
+        with self.db() as db:
+            self.check(db, actor, "read", purpose=purpose)
+            sql = "SELECT * FROM records WHERE user=? AND state='accepted'"
+            params = [actor["user"]]
+            if ids is not None:
+                sql += " AND id IN (" + ",".join("?" for _ in ids) + ")"
+                params.extend(ids)
+            else:
+                sql += " ORDER BY rowid DESC LIMIT 2001"
+            rows = db.execute(sql, params).fetchall()
+            truncated = ids is None and len(rows) > 2000
+            out = []
+            for row in rows[:2000]:
+                if row["provider"] in exclude:
+                    continue
+                body = json.loads(row["body"])
+                try:
+                    self.check(db, actor, "read", row["provider"], body["field"], purpose, body["sensitivity"])
+                except Denied:
+                    continue
+                out.append({**body, "id": row["id"], "state": row["state"]})
+            self.audit(db, actor, "context_read", str(len(out)))
+            return out, truncated
+
+    def search_context(self, actor, args, exclude=()):
+        from .context import rank, terms
+        query = args.get("query")
+        if not isinstance(query, str) or not 1 <= len(query) <= 512 or not terms(query):
+            raise ValueError("A meaningful query of at most 512 characters is required")
+        limit = max(1, min(int(args.get("limit", 5)), 20))
+        rows, truncated = self.context_rows(actor, args.get("purpose"), exclude=exclude)
+        return {"matches": rank(query, rows, limit), "scan_truncated": truncated}
+
+    def fetch_context(self, actor, args, exclude=()):
+        ids = args.get("ids")
+        if ids is None:
+            raise ValueError("Provide 1–10 record IDs")
+        rows, _ = self.context_rows(actor, args.get("purpose"), ids, exclude)
+        by_id = {r["id"]: r for r in rows}
+        result, size = [], 0
+        for ident in dict.fromkeys(ids):
+            if ident not in by_id:
+                continue
+            row = by_id[ident]
+            cost = len(encode(row).encode())
+            if size + cost <= 16000:
+                result.append(row)
+                size += cost
+        return result
+
     def review(self, actor, ident, state):
         self.owner(actor)
         if state not in ("accepted","rejected","revoked","superseded","conflicting"):

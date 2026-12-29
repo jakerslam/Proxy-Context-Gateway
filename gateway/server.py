@@ -18,15 +18,18 @@ TOOLS = {
     "discover_providers": ("Discover authorized knowledge providers", {}),
     "get_schema": ("Inspect provider domains and operations", {}),
     "get_knowledge": ("Retrieve scoped accepted knowledge", {"provider":"string","field":"string","entity":"string","query":"string","limit":"integer","budget":"integer"}),
+    "search_context": ("Find relevant accepted context for a user-specific question. Returns record IDs and short excerpts.", {"query":"string","limit":"integer"}),
+    "fetch_context": ("Read authorized accepted records by IDs returned by search_context.", {"ids":"array"}),
     "propose_knowledge": ("Propose a sourced assertion for owner review", {"item":"object"}),
     "propose_batch": ("Submit up to 50 independently reviewed assertions", {"items":"array"}),
     "get_permissions": ("Inspect your own permissions", {}),
 }
 
 def definitions():
-    return [{"name":name,"description":desc,"inputSchema":{"type":"object",
-            "properties":{"purpose":{"type":"string"},**{k:{"type":v} for k,v in props.items()}},
-            "required":["purpose"] + (["item"] if name=="propose_knowledge" else ["items"] if name=="propose_batch" else [])}}
+    return [{"name":name,"description":desc,"annotations":{"readOnlyHint":not name.startswith("propose"),
+            "destructiveHint":False},"inputSchema":{"type":"object",
+            "properties":{"purpose":{"type":"string"},**{k:({"type":v,"items":{"type":"string"}} if k=="ids" else {"type":v}) for k,v in props.items()}},
+            "required":["purpose"] + (["item"] if name=="propose_knowledge" else ["items"] if name=="propose_batch" else ["query"] if name=="search_context" else ["ids"] if name=="fetch_context" else [])}}
             for name,(desc,props) in TOOLS.items()]
 
 class Service:
@@ -35,6 +38,10 @@ class Service:
         self.remotes = remotes or {}
     def call(self, actor, name, a):
         purpose=a.get("purpose")
+        if name=="search_context":
+            return self.store.search_context(actor,a,exclude=self.remotes)
+        if name=="fetch_context":
+            return self.store.fetch_context(actor,a,exclude=self.remotes)
         if name in ("discover_providers","get_schema"):
             providers=self.store.discover(actor,purpose)
             if name=="get_schema":

@@ -53,6 +53,9 @@ Read [architecture](docs/architecture.md) before deployment. This is a local dev
 
 [Reference catalog](docs/references.md) and [roadmap](docs/roadmap.md) document research and remaining work.
 
+See [on-demand agent context](docs/agent-context.md) for search, fetch, proposal
+workflows and the current hosted pilot limits.
+
 ## Live local services and hosting
 
 Run `python3 -m gateway.local` to start isolated synthetic LifeAtlas, PsychMap and gateway services. Run `python3 -m gateway.probe` in another terminal to exercise the live MCP endpoint.

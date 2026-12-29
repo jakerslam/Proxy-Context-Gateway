@@ -13,7 +13,7 @@ export const fixture={provider:'lifeatlas',field:'technology.device.model',entit
   value:'Example 42',source:'user supplied test fixture',kind:'statement',sensitivity:'normal'}
 export const policy={providers:[fixture.provider],fields:[fixture.field],purposes:['coding'],
   operations:['discover','read','propose'],sensitivities:['normal']}
-const names=['get_permissions','discover_providers','get_schema','get_knowledge','propose_knowledge']
+const names=['get_permissions','discover_providers','get_schema','get_knowledge','propose_knowledge','search_context','fetch_context']
 const scope='fixture.read fixture.propose'
 const refreshLifetime=30*24*60*60
 const supportedScopes=scope+' offline_access'
@@ -25,10 +25,14 @@ const validScope=value=>{
 const tools=names.map(name=>{
   const write=name==='propose_knowledge'
   const properties={purpose:{type:'string',enum:['coding']}}
+  if(name==='search_context')Object.assign(properties,{query:{type:'string',minLength:1,maxLength:512},limit:{type:'integer',minimum:1,maximum:20}})
+  if(name==='fetch_context')properties.ids={type:'array',items:{type:'string',format:'uuid'},minItems:1,maxItems:10}
   if(write) properties.item={type:'object',properties:Object.fromEntries(Object.entries(fixture)
     .map(([k,v])=>[k,{type:'string',enum:[v]}])),required:Object.keys(fixture),additionalProperties:false}
-  return {name,description:name.replaceAll('_',' ')+' for the Example 42 synthetic laptop only',
-    inputSchema:{type:'object',properties,required:Object.keys(properties),additionalProperties:false},
+  const description=name==='search_context'?'Find relevant authorized synthetic device context by focused query. Pilot supports Example 42 only.':
+    name==='fetch_context'?'Read synthetic device records by IDs returned by search_context.':name.replaceAll('_',' ')+' for the Example 42 synthetic laptop only'
+  return {name,description,
+    inputSchema:{type:'object',properties,required:Object.keys(properties).filter(k=>k!=='limit'),additionalProperties:false},
     annotations:{readOnlyHint:!write,destructiveHint:false,openWorldHint:false},
     securitySchemes:[{type:'oauth2',scopes:scope.split(' ')}]}
 })
@@ -132,11 +136,24 @@ export function handler(origin,call=upstream,store){
           (token.family && !await lookup(token.family,'family'))||!await valid(token.grant).catch(()=>false))return denied()
         const {name,arguments:a}=m.params
         const write=name==='propose_knowledge'
-        if(!names.includes(name)||!isDeepStrictEqual(a,write?{purpose:'coding',item:fixture}:{purpose:'coding'}))return bad()
-        let data=await call(token.grant,name,write?{item:fixture}:name==='get_knowledge'?
+        const search=name==='search_context',fetchContext=name==='fetch_context'
+        const keys=Object.keys(a||{})
+        const searchOK=search && a?.purpose==='coding' && typeof a.query==='string' && a.query.length<=512 && a.query.trim() &&
+          keys.every(k=>['purpose','query','limit'].includes(k)) && (a.limit===undefined || Number.isInteger(a.limit)&&a.limit>=1&&a.limit<=20)
+        const fetchOK=fetchContext && a?.purpose==='coding' && keys.every(k=>['purpose','ids'].includes(k)) &&
+          Array.isArray(a.ids) && a.ids.length>=1 && a.ids.length<=10 && a.ids.every(id=>typeof id==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+        if(!names.includes(name)||!(searchOK||fetchOK||(!search&&!fetchContext&&isDeepStrictEqual(a,write?{purpose:'coding',item:fixture}:{purpose:'coding'}))))return bad()
+        let data=await call(token.grant,search||fetchContext?'get_knowledge':name,write?{item:fixture}:['get_knowledge','search_context','fetch_context'].includes(name)?
           {provider:fixture.provider,field:fixture.field,limit:100}:{})
-        if(name==='get_knowledge')data=data.filter(r=>r.state==='accepted'&&
+        if(['get_knowledge','search_context','fetch_context'].includes(name))data=data.filter(r=>r.state==='accepted'&&
           Object.entries(fixture).every(([k,v])=>r[k]===v)).map(r=>({...fixture,id:r.id,state:'accepted'}))
+        if(search){
+          const words=s=>new Set(String(s).toLowerCase().match(/[\p{L}\p{N}]+/gu)||[])
+          const q=words(a.query),label=words(fixture.field+' '+fixture.entity+' '+fixture.value)
+          const matched=[...q].some(w=>!['a','an','and','are','for','i','is','my','of','the','what','you','your'].includes(w)&&label.has(w))
+          data={matches:matched?data.map(r=>({id:r.id,field:r.field,entity:r.entity,excerpt:r.value,state:r.state})):[],scan_truncated:false}
+        }
+        if(fetchContext)data=data.filter(r=>a.ids.includes(r.id))
         if(name==='discover_providers'||name==='get_schema'){
           const providers=(data.providers??data).filter(r=>r.provider===fixture.provider&&r.domains.includes('technology'))
             .map(()=>({provider:fixture.provider,domains:['technology']}))
