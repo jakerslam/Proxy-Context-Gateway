@@ -27,3 +27,17 @@ days. Apply `002_codex_clients.sql` to existing installations before deploying
 the updated function. The ChatGPT callback remains supported. Authorization
 still requires PKCE, the dedicated synthetic test grant, and the original
 scopes. Re-register when a client registration expires.
+
+## Refresh and revocation
+
+The pilot issues rotating refresh tokens with authorization-code exchanges.
+Refresh tokens are bound to the OAuth client and MCP resource. Reusing a
+consumed token revokes its token family, including access tokens. Each MCP
+call also rechecks the underlying gateway grant, so owner revocation takes
+effect immediately. Access tokens last at most 15 minutes. Token families
+last at most 30 days and cannot outlive a valid underlying grant in practice.
+
+Apply the refresh migration before deploying the updated Edge Function.
+Existing clients need to authorize again to receive a refresh token. The
+pilot remains restricted to the synthetic fixture. A new grant requires owner
+authorization after expiry or revocation.

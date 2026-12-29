@@ -59,7 +59,7 @@ test('two scoped grants through OAuth and the actual Edge handler with simulated
   const localToken=await post('/token',{...local,code:localRedirect.searchParams.get('code'),
     grant_type:'authorization_code',code_verifier:verifier})
   assert.ok((await localToken.json()).access_token)
-  async function login(grant,code_verifier=verifier){
+  async function login(grant,code_verifier=verifier,raw=false){
     const page=await authorize(params)
     const cookie=page.headers.get('set-cookie').split(';')[0]
     const r=await post('/consent',{nonce:cookie.split('=')[1],grant,decision:'allow'},{cookie,origin})
@@ -68,7 +68,7 @@ test('two scoped grants through OAuth and the actual Edge handler with simulated
     const body={...params,code:result.get('code'),grant_type:'authorization_code',code_verifier}
     const token=await (await post('/token',body)).json()
     assert.equal((await post('/token',body)).status,400)
-    return token.access_token
+    return raw?token:token.access_token
   }
   assert.equal(await login(grants[0],'x'.repeat(64)),undefined)
   const a=await login(grants[0]),b=await login(grants[1])
@@ -76,6 +76,17 @@ test('two scoped grants through OAuth and the actual Edge handler with simulated
     body:JSON.stringify({id:1,method:'tools/call',params:{name:item?'propose_knowledge':'get_knowledge',
       arguments:{purpose:'coding',item}}})})
   const data=async(...args)=>JSON.parse((await (await rpc(...args)).json()).result.content[0].text)
+  const initial=await login(grants[0],verifier,true)
+  const refresh=(token,extra={})=>post('/token',{grant_type:'refresh_token',client_id:params.client_id,
+    resource:params.resource,refresh_token:token,...extra})
+  assert.ok(initial.refresh_token)
+  assert.equal((await refresh(initial.refresh_token,{client_id:'wrong'})).status,400)
+  const rotated=await (await refresh(initial.refresh_token)).json()
+  assert.ok(rotated.refresh_token && rotated.refresh_token!==initial.refresh_token)
+  assert.equal((await rpc(rotated.access_token)).status,200)
+  assert.equal((await refresh(initial.refresh_token)).status,400)
+  assert.equal((await rpc(rotated.access_token)).status,401)
+  assert.equal((await refresh(rotated.refresh_token)).status,400)
   assert.equal((await rpc(a,{...fixture,value:'unapproved'})).status,400)
   assert.equal((await data(a,fixture)).state,'pending')
   assert.deepEqual(await data(a),[])

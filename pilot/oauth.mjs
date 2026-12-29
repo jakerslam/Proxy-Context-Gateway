@@ -15,6 +15,13 @@ export const policy={providers:[fixture.provider],fields:[fixture.field],purpose
   operations:['discover','read','propose'],sensitivities:['normal']}
 const names=['get_permissions','discover_providers','get_schema','get_knowledge','propose_knowledge']
 const scope='fixture.read fixture.propose'
+const refreshLifetime=30*24*60*60
+const supportedScopes=scope+' offline_access'
+const validScope=value=>{
+  const parts=typeof value==='string'?value.split(' '):[]
+  return new Set(parts).size===parts.length && scope.split(' ').every(s=>parts.includes(s)) &&
+    parts.every(s=>supportedScopes.split(' ').includes(s))
+}
 const tools=names.map(name=>{
   const write=name==='propose_knowledge'
   const properties={purpose:{type:'string',enum:['coding']}}
@@ -79,8 +86,8 @@ export function handler(origin,call=upstream,store){
           authorization_endpoint:origin+'/authorize',token_endpoint:origin+'/token',
           registration_endpoint:origin+'/register',revocation_endpoint:origin+'/revoke',
           authorization_response_iss_parameter_supported:true,response_types_supported:['code'],
-          grant_types_supported:['authorization_code'],token_endpoint_auth_methods_supported:['none'],
-          code_challenge_methods_supported:['S256'],scopes_supported:scope.split(' ')})
+          grant_types_supported:['authorization_code','refresh_token'],token_endpoint_auth_methods_supported:['none'],
+          code_challenge_methods_supported:['S256'],scopes_supported:supportedScopes.split(' ')})
         if(p==='/authorize'){
           const q=Object.fromEntries(u.searchParams)
           const registered=q.client_id?.startsWith('codex-') ? await lookup(q.client_id.slice(6),'client') : null
@@ -88,7 +95,7 @@ export function handler(origin,call=upstream,store){
             registered && loopback(q.redirect_uri) && registered.redirect_uri===q.redirect_uri
           if(!callbackOK||q.resource!==resource||
             q.response_type!=='code'||!q.state||q.code_challenge_method!=='S256'||
-            !/^[\w-]{43}$/.test(q.code_challenge||'')||q.scope?.split(' ').sort().join(' ')!==scope.split(' ').sort().join(' ')) return bad()
+            !/^[\w-]{43}$/.test(q.code_challenge||'')||!validScope(q.scope)) return bad()
           const nonce=await issue('form',{q},300)
           return send('<title>Proxy Knowledge</title><h1>Connect ChatGPT?</h1>'+
             '<p>For up to 15 minutes ChatGPT can discover, read and propose the Example 42 test laptop for coding. Owner review remains required.</p>'+
@@ -110,7 +117,7 @@ export function handler(origin,call=upstream,store){
         if(uri!==redirect&&!loopback(uri))return bad()
         const client_id=uri===redirect?'chatgpt-pilot':'codex-'+await issue('client',{redirect_uri:uri},2592000)
         return send({client_id,redirect_uris:[uri],token_endpoint_auth_method:'none',
-          grant_types:['authorization_code'],response_types:['code']},201)
+          grant_types:['authorization_code','refresh_token'],response_types:['code']},201)
       }
       if(p==='/mcp'){
         const m=JSON.parse(raw)
@@ -121,7 +128,8 @@ export function handler(origin,call=upstream,store){
         if(!('id' in m))return send('',202)
         if(m.method!=='tools/call')return send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'Unknown method'}})
         const token=await lookup(/^Bearer ([\w-]+)$/.exec(req.headers.authorization||'')?.[1],'access')
-        if(!token||token.resource!==resource||token.scope!==scope||!await valid(token.grant).catch(()=>false))return denied()
+        if(!token||token.resource!==resource||token.scope!==scope||
+          (token.family && !await lookup(token.family,'family'))||!await valid(token.grant).catch(()=>false))return denied()
         const {name,arguments:a}=m.params
         const write=name==='propose_knowledge'
         if(!names.includes(name)||!isDeepStrictEqual(a,write?{purpose:'coding',item:fixture}:{purpose:'coding'}))return bad()
@@ -150,13 +158,43 @@ export function handler(origin,call=upstream,store){
         return send('',303,{location:q.redirect_uri+'?'+params})
       }
       if(p==='/token'){
+        const invalid=()=>send({error:'invalid_grant'},400)
+        const tokens=async (familyKey,family)=>{
+          const remaining=Math.floor((family.exp-Date.now())/1000)
+          if(remaining<=0)return invalid()
+          const refresh=await issue('refresh',{family:familyKey},remaining)
+          const access=await issue('access',{grant:family.grant,resource,scope,family:familyKey},Math.min(900,remaining))
+          return send({access_token:access,refresh_token:familyKey+'.'+refresh,scope:family.requestedScope,
+            token_type:'Bearer',expires_in:Math.min(900,remaining)})
+        }
+        if(f.grant_type==='refresh_token'){
+          const parts=(f.refresh_token||'').split('.')
+          if(parts.length!==2)return invalid()
+          const [familyKey,refresh]=parts, family=await lookup(familyKey,'family')
+          if(!family||family.client_id!==f.client_id||f.resource!==resource||
+            (f.scope && f.scope!==family.requestedScope)||!await valid(family.grant).catch(()=>false))return invalid()
+          const used=await lookup(refresh,'refresh',true)
+          if(!used||used.family!==familyKey){
+            // A replay of a consumed token invalidates the entire family.
+            if(!used)await lookup(familyKey,'family',true)
+            return invalid()
+          }
+          return tokens(familyKey,family)
+        }
         const c=await lookup(f.code,'code',true)
         if(!c||f.client_id!==c.q.client_id||f.redirect_uri!==c.q.redirect_uri||f.resource!==resource||
           f.grant_type!=='authorization_code'||!/^[-\w.~]{43,128}$/.test(f.code_verifier||'')||
-          digest(f.code_verifier)!==c.q.code_challenge)return send({error:'invalid_grant'},400)
-        return send({access_token:await issue('access',{grant:c.grant,resource,scope},900),scope,token_type:'Bearer',expires_in:900})
+          digest(f.code_verifier)!==c.q.code_challenge||!await valid(c.grant).catch(()=>false))return invalid()
+        const familyKey=await issue('family',{grant:c.grant,client_id:c.q.client_id,requestedScope:c.q.scope},refreshLifetime)
+        return tokens(familyKey,await lookup(familyKey,'family'))
       }
-      if(p==='/revoke'){await lookup(f.token,'access',true);return send('')}
+      if(p==='/revoke'){
+        const familyKey=(f.token||'').split('.')[0]
+        const access=await lookup(f.token,'access',true)
+        if(access?.family)await lookup(access.family,'family',true)
+        if((f.token||'').includes('.') && await lookup(familyKey,'family'))await lookup(familyKey,'family',true)
+        return send('')
+      }
       return send({},404)
     }catch{return bad()}
   }
