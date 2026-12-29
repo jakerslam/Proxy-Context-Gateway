@@ -31,11 +31,14 @@ async function upstream(grant,name,args){
   if(result.isError) throw Error()
   return JSON.parse(result.content[0].text)
 }
-export function pilot(origin,call=upstream){
+export function pilot(origin,call,store){
+  return createServer(handler(origin,call,store))
+}
+export function handler(origin,call=upstream,store){
   if(new URL(origin).origin!==origin||!origin.startsWith('https://')) throw Error('Set HTTPS PUBLIC_ORIGIN')
   const resource=origin+'/mcp', metadata=origin+'/.well-known/oauth-protected-resource/mcp'
   const sessions=new Map()
-  function issue(type,data,seconds){
+  function memoryIssue(type,data,seconds){
     for(const [id,s] of sessions) if(s.exp<=Date.now()) sessions.delete(id)
     if(sessions.size>=2000) throw Error()
     const key=random()
@@ -43,20 +46,22 @@ export function pilot(origin,call=upstream){
     setTimeout(()=>sessions.delete(digest(key)),seconds*1000).unref()
     return key
   }
-  function lookup(key,type,consume=false){
+  function memoryLookup(key,type,consume=false){
     const id=digest(key||''),s=sessions.get(id)
     if(!s||s.type!==type||s.exp<=Date.now()) return
     if(consume) sessions.delete(id)
     return s
   }
+  const issue=store?.issue??memoryIssue
+  const lookup=store?.lookup??memoryLookup
   const valid=async grant=>/^pkgw_[a-f0-9]{64}$/.test(grant)&&
     isDeepStrictEqual(await call(grant,'get_permissions',{}),policy)
-  return createServer(async(req,res)=>{
+  return async(req,res)=>{
     const send=(body,status=200,headers={})=>{
       res.writeHead(status,{'content-type':'application/json','cache-control':'no-store',
         'referrer-policy':'no-referrer','x-content-type-options':'nosniff',
         'content-security-policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'",...headers})
-      res.end(typeof body==='string'?body:JSON.stringify(body))
+      return res.end(typeof body==='string'?body:JSON.stringify(body))
     }
     const bad=()=>send({error:'invalid_request'},400)
     const denied=()=>send({error:'invalid_token'},401,{'www-authenticate':
@@ -78,7 +83,7 @@ export function pilot(origin,call=upstream){
           if(q.client_id!=='chatgpt-pilot'||q.redirect_uri!==redirect||q.resource!==resource||
             q.response_type!=='code'||!q.state||q.code_challenge_method!=='S256'||
             !/^[\w-]{43}$/.test(q.code_challenge||'')||q.scope?.split(' ').sort().join(' ')!==scope.split(' ').sort().join(' ')) return bad()
-          const nonce=issue('form',{q},300)
+          const nonce=await issue('form',{q},300)
           return send('<title>Proxy Knowledge</title><h1>Connect ChatGPT?</h1>'+
             '<p>For up to 15 minutes ChatGPT can discover, read and propose the Example 42 test laptop for coding. Owner review remains required.</p>'+
             '<form method="post" action="/consent"><input type="hidden" name="nonce" value="'+nonce+'">'+
@@ -106,7 +111,7 @@ export function pilot(origin,call=upstream){
         if(m.method==='ping')return reply({})
         if(!('id' in m))return send('',202)
         if(m.method!=='tools/call')return send({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'Unknown method'}})
-        const token=lookup(/^Bearer ([\w-]+)$/.exec(req.headers.authorization||'')?.[1],'access')
+        const token=await lookup(/^Bearer ([\w-]+)$/.exec(req.headers.authorization||'')?.[1],'access')
         if(!token||token.resource!==resource||token.scope!==scope||!await valid(token.grant).catch(()=>false))return denied()
         const {name,arguments:a}=m.params
         const write=name==='propose_knowledge'
@@ -126,25 +131,25 @@ export function pilot(origin,call=upstream){
       const f=Object.fromEntries(new URLSearchParams(raw))
       if(p==='/consent'){
         if(req.headers.origin!==origin||!req.headers.cookie?.split('; ').includes('__Host-pilot='+f.nonce))return bad()
-        const form=lookup(f.nonce,'form',true)
+        const form=await lookup(f.nonce,'form',true)
         if(!form)return bad()
         const {q}=form
         const params=new URLSearchParams({state:q.state,iss:origin})
         if(f.decision==='allow'&&await valid(f.grant))
-          params.set('code',issue('code',{q,grant:f.grant},60))
+          params.set('code',await issue('code',{q,grant:f.grant},60))
         else params.set('error','access_denied')
         return send('',303,{location:redirect+'?'+params})
       }
       if(p==='/token'){
-        const c=lookup(f.code,'code',true)
+        const c=await lookup(f.code,'code',true)
         if(!c||f.client_id!==c.q.client_id||f.redirect_uri!==redirect||f.resource!==resource||
           f.grant_type!=='authorization_code'||!/^[-\w.~]{43,128}$/.test(f.code_verifier||'')||
           digest(f.code_verifier)!==c.q.code_challenge)return send({error:'invalid_grant'},400)
-        return send({access_token:issue('access',{grant:c.grant,resource,scope},900),scope,token_type:'Bearer',expires_in:900})
+        return send({access_token:await issue('access',{grant:c.grant,resource,scope},900),scope,token_type:'Bearer',expires_in:900})
       }
-      if(p==='/revoke'){lookup(f.token,'access',true);return send('')}
+      if(p==='/revoke'){await lookup(f.token,'access',true);return send('')}
       return send({},404)
     }catch{return bad()}
-  })
+  }
 }
 if(import.meta.main)pilot(process.env.PUBLIC_ORIGIN).listen(8787,'127.0.0.1')
